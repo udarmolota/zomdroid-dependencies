@@ -6,6 +6,7 @@ import com.zomdroid.agent.decorators.QuickSave;
 import com.zomdroid.agent.decorators.ShaderUnit;
 import com.zomdroid.agent.decorators.SpinIdle;
 import com.zomdroid.agent.decorators.SteamServerJoin;
+import com.zomdroid.agent.decorators.TextFieldTap;
 import com.zomdroid.agent.decorators.VboChunk;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.asm.Advice;
@@ -115,6 +116,8 @@ public class Main {
         // Before GameWindow is rebased below: its per-frame hook is added only if all of this holds.
         boolean steamJoin = SteamServerJoin.enabled() && armSteamJoin(inst);
 
+        boolean textField = TextFieldTap.enabled() && armTextField(inst);
+
         // Deliberately outside the renderer check above: quick save has nothing to do with which
         // renderer is in use, and GameWindow.frameStep exists on every build we support, Build 41
         // included. Its own try/catch, so failing here cannot take the shader patch down with it.
@@ -125,6 +128,7 @@ public class Main {
                     // Same rebase as quick save: GameWindow must not be rebased twice.
                     .visit(Advice.to(SpinIdle.mainThreadStep.class).on(named("mainThreadStep")));
             if (steamJoin) gameWindow = gameWindow.visit(Advice.to(SteamServerJoin.Frame.class).on(named("frameStep")));
+            if (textField) gameWindow = gameWindow.visit(Advice.to(TextFieldTap.Frame.class).on(named("frameStep")));
             gameWindow.make()
                     .load(classLoader, ClassReloadingStrategy.of(inst));
             System.out.println("[spin-idle] game thread armed (" + SpinIdle.IDLE_NANOS + " ns)");
@@ -153,6 +157,25 @@ public class Main {
             System.out.println("[spin-idle] render thread armed (" + SpinIdle.IDLE_NANOS + " ns)");
         } catch (Exception e) {
             System.out.println("[spin-idle] could not hook SpriteRenderer.acquireStateForRendering: " + e);
+        }
+    }
+
+    /** The on-screen keyboard on a tap; the methods are the same in Build 41 and 42. */
+    private static boolean armTextField(Instrumentation inst) {
+        try {
+            // Loaded the ordinary way first, for the same reason as SpriteRenderer above.
+            Class.forName("zombie.ui.UITextBox2", false, classLoader);
+            new ByteBuddy().with(TypeValidation.DISABLED)
+                    .redefine(typePool.describe("zombie.ui.UITextBox2").resolve(), locator)
+                    .visit(Advice.to(TextFieldTap.Tap.class).on(named("onMouseDown").and(takesArguments(double.class, double.class))))
+                    .visit(Advice.to(TextFieldTap.Draw.class).on(named("render").and(takesArguments(0))))
+                    .make()
+                    .load(classLoader, ClassReloadingStrategy.of(inst));
+            System.out.println("[text-field] armed");
+            return true;
+        } catch (Throwable t) {
+            System.out.println("[text-field] not applied: " + t);
+            return false;
         }
     }
 
