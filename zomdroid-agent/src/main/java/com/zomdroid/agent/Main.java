@@ -5,6 +5,7 @@ import com.zomdroid.agent.decorators.MapFbo;
 import com.zomdroid.agent.decorators.QuickSave;
 import com.zomdroid.agent.decorators.ShaderUnit;
 import com.zomdroid.agent.decorators.SpinIdle;
+import com.zomdroid.agent.decorators.SteamServerJoin;
 import com.zomdroid.agent.decorators.VboChunk;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.asm.Advice;
@@ -12,11 +13,13 @@ import net.bytebuddy.dynamic.ClassFileLocator;
 import net.bytebuddy.dynamic.DynamicType;
 import net.bytebuddy.dynamic.loading.ClassReloadingStrategy;
 import net.bytebuddy.dynamic.scaffold.TypeValidation;
+import net.bytebuddy.matcher.ElementMatcher;
 import net.bytebuddy.pool.TypePool;
 
 import java.lang.instrument.Instrumentation;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
+import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
 import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 
 public class Main {
@@ -109,16 +112,20 @@ public class Main {
             }
         }
 
+        // Before GameWindow is rebased below: its per-frame hook is added only if all of this holds.
+        boolean steamJoin = SteamServerJoin.enabled() && armSteamJoin(inst);
+
         // Deliberately outside the renderer check above: quick save has nothing to do with which
         // renderer is in use, and GameWindow.frameStep exists on every build we support, Build 41
         // included. Its own try/catch, so failing here cannot take the shader patch down with it.
         try {
-            new ByteBuddy().with(TypeValidation.DISABLED)
+            DynamicType.Builder<?> gameWindow = new ByteBuddy().with(TypeValidation.DISABLED)
                     .rebase(typePool.describe("zombie.GameWindow").resolve(), locator)
                     .visit(Advice.to(QuickSave.frameStep.class).on(named("frameStep")))
                     // Same rebase as quick save: GameWindow must not be rebased twice.
-                    .visit(Advice.to(SpinIdle.mainThreadStep.class).on(named("mainThreadStep")))
-                    .make()
+                    .visit(Advice.to(SpinIdle.mainThreadStep.class).on(named("mainThreadStep")));
+            if (steamJoin) gameWindow = gameWindow.visit(Advice.to(SteamServerJoin.Frame.class).on(named("frameStep")));
+            gameWindow.make()
                     .load(classLoader, ClassReloadingStrategy.of(inst));
             System.out.println("[spin-idle] game thread armed (" + SpinIdle.IDLE_NANOS + " ns)");
         } catch (Exception e) {
@@ -146,6 +153,51 @@ public class Main {
             System.out.println("[spin-idle] render thread armed (" + SpinIdle.IDLE_NANOS + " ns)");
         } catch (Exception e) {
             System.out.println("[spin-idle] could not hook SpriteRenderer.acquireStateForRendering: " + e);
+        }
+    }
+
+    /**
+     * All or nothing: every class and method the Steam server join needs is looked up before the first
+     * one is changed, so a build where one of them differs (Build 41 does) stays as it was.
+     */
+    private static boolean armSteamJoin(Instrumentation inst) {
+        Object[][] hooks = {
+                {"zombie.core.znet.SteamUtils", SteamServerJoin.SteamMode.class, "isSteamModeEnabled", ""},
+                {"zombie.core.raknet.UdpEngine", SteamServerJoin.Connect.class, "Connect", "java.lang.String int java.lang.String boolean",
+                        SteamServerJoin.Connected.class, "connected", "",
+                        SteamServerJoin.Decode.class, "decode", "zombie.core.network.ByteBufferReader"},
+                {"zombie.gameStates.ConnectToServerState", SteamServerJoin.SteamPacket.class, "TestTCP", "",
+                        SteamServerJoin.Workshop.class, "WorkshopInit", ""},
+                {"zombie.network.packets.connection.ConnectedPacket", SteamServerJoin.SteamPacket.class, "parse",
+                        "zombie.core.network.ByteBufferReader zombie.network.IConnection"},
+                {"zombie.network.packets.service.ScoreboardUpdatePacket", SteamServerJoin.SteamPacket.class, "parse",
+                        "zombie.core.network.ByteBufferReader zombie.network.IConnection"},
+        };
+        try {
+            java.util.List<DynamicType.Unloaded<?>> ready = new java.util.ArrayList<>();
+            for (Object[] hook : hooks) {
+                String name = (String) hook[0];
+                net.bytebuddy.description.type.TypeDescription type = typePool.describe(name).resolve();
+                DynamicType.Builder<?> builder = new ByteBuddy().with(TypeValidation.DISABLED).redefine(type, locator);
+                for (int i = 1; i < hook.length; i += 3) {
+                    ElementMatcher.Junction<net.bytebuddy.description.method.MethodDescription> method = named((String) hook[i + 1]);
+                    String[] args = ((String) hook[i + 2]).isEmpty() ? new String[0] : ((String) hook[i + 2]).split(" ");
+                    method = method.and(takesArguments(args.length));
+                    for (int k = 0; k < args.length; k++) method = method.and(takesArgument(k, named(args[k])));
+                    if (type.getDeclaredMethods().filter(method).size() != 1)
+                        throw new NoSuchMethodException(name + "." + hook[i + 1]);
+                    builder = builder.visit(Advice.to((Class<?>) hook[i]).on(method));
+                }
+                ready.add(builder.make());
+            }
+            // Loaded the ordinary way first, for the same reason as SpriteRenderer below.
+            for (Object[] hook : hooks) Class.forName((String) hook[0], false, classLoader);
+            for (DynamicType.Unloaded<?> type : ready) type.load(classLoader, ClassReloadingStrategy.of(inst));
+            System.out.println("[steam-join] armed");
+            return true;
+        } catch (Throwable t) {
+            System.out.println("[steam-join] not for this game build: " + t);
+            return false;
         }
     }
 }
