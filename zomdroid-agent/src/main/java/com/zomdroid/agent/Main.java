@@ -4,6 +4,7 @@ import com.zomdroid.agent.decorators.CharacterTextures;
 import com.zomdroid.agent.decorators.ChunkBake;
 import com.zomdroid.agent.decorators.GL33Mask;
 import com.zomdroid.agent.decorators.MapFbo;
+import com.zomdroid.agent.decorators.MapPool;
 import com.zomdroid.agent.decorators.QuickSave;
 import com.zomdroid.agent.decorators.ShaderUnit;
 import com.zomdroid.agent.decorators.SpinIdle;
@@ -125,6 +126,7 @@ public class Main {
         boolean build42 = typePool.describe("zombie.iso.fboRenderChunk.FBORenderChunkManager").isResolved();
         if (build42) {
             armCharacterTextures(inst);
+            if (MapPool.enabled()) armMapPool(inst);
             if (ChunkBake.fliesEnabled())
                 armChunkBake(inst, "zombie.FliesSound$ChunkLevelData", "update", "setHasFlies", "setHasFlies",
                         ChunkBake.Update.class, Object.class, boolean.class);
@@ -216,6 +218,29 @@ public class Main {
             System.out.println("[chunk-bake] " + ours + " armed");
         } catch (Throwable t) {
             System.out.println("[chunk-bake] " + ours + " not applied: " + t);
+        }
+    }
+
+    /** Deletes map pictures nobody uses; see MapPool. */
+    private static void armMapPool(Instrumentation inst) {
+        String className = "zombie.iso.fboRenderChunk.FBORenderChunkManager";
+        try {
+            net.bytebuddy.description.type.TypeDescription type = typePool.describe(className).resolve();
+            ElementMatcher.Junction<net.bytebuddy.description.method.MethodDescription> method =
+                    named("recycle").and(takesArguments(0));
+            if (type.getDeclaredMethods().filter(method).size() != 1
+                    || type.getDeclaredFields().filter(named("sizeChunkStore")).size() != 1)
+                throw new NoSuchMethodException("FBORenderChunkManager.recycle or sizeChunkStore");
+            // Loaded the ordinary way first, for the same reason as SpriteRenderer above.
+            Class.forName(className, false, classLoader);
+            new ByteBuddy().with(TypeValidation.DISABLED)
+                    .redefine(type, locator)
+                    .visit(Advice.to(MapPool.Recycle.class).on(method))
+                    .make()
+                    .load(classLoader, ClassReloadingStrategy.of(inst));
+            System.out.println("[map-pool] armed");
+        } catch (Throwable t) {
+            System.out.println("[map-pool] not applied: " + t);
         }
     }
 

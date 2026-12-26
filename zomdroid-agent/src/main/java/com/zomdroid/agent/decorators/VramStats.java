@@ -14,7 +14,7 @@ import java.util.Map;
  *
  * <p>Build 42 draws every map chunk into pictures of its own. A chunk that leaves the screen puts
  * its picture into {@code FBORenderChunkManager.sizeChunkStore}, where it waits to be used again;
- * nothing deletes it until the world is left. "used" is what is on loan, "spare" is what waits.
+ * the game deletes it only when the world is left; see MapPool. "used" is what is on loan, "spare" is what waits.
  * The sizes assume four bytes of colour and four of depth per pixel.</p>
  */
 public final class VramStats {
@@ -50,7 +50,7 @@ public final class VramStats {
             long[] spare = count(waiting);
             if (used[0] + spare[0] + CharacterTextures.replaced == 0) return; // no world yet
             System.out.println("[vram] map pictures used=" + used[0] + " (" + mb(used[1]) + " MB) spare=" + spare[0]
-                    + " (" + mb(spare[1]) + " MB) | character textures replaced=" + CharacterTextures.replaced
+                    + " (" + mb(spare[1]) + " MB) deleted=" + MapPool.deleted + " | character textures replaced=" + CharacterTextures.replaced
                     + " (" + mb(CharacterTextures.replacedBytes) + " MB) returned=" + CharacterTextures.returned
                     + " | flies kept=" + ChunkBake.keptFlies);
         } catch (java.util.ConcurrentModificationException e) {
