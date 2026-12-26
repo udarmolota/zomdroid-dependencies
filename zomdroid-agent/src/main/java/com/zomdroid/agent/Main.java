@@ -2,6 +2,7 @@ package com.zomdroid.agent;
 
 import com.zomdroid.agent.decorators.CharacterTextures;
 import com.zomdroid.agent.decorators.ChunkBake;
+import com.zomdroid.agent.decorators.ChunkRedraws;
 import com.zomdroid.agent.decorators.GL33Mask;
 import com.zomdroid.agent.decorators.MapFbo;
 import com.zomdroid.agent.decorators.MapPool;
@@ -126,7 +127,7 @@ public class Main {
         boolean build42 = typePool.describe("zombie.iso.fboRenderChunk.FBORenderChunkManager").isResolved();
         if (build42) {
             armCharacterTextures(inst);
-            if (MapPool.enabled()) armMapPool(inst);
+            armChunkManager(inst, MapPool.enabled(), VramStats.enabled());
             if (ChunkBake.fliesEnabled())
                 armChunkBake(inst, "zombie.FliesSound$ChunkLevelData", "update", "setHasFlies", "setHasFlies",
                         ChunkBake.Update.class, Object.class, boolean.class);
@@ -221,24 +222,29 @@ public class Main {
         }
     }
 
-    /** Deletes map pictures nobody uses; see MapPool. */
-    private static void armMapPool(Instrumentation inst) {
+    /** Deletes map pictures nobody uses (MapPool), and counts their drawings (ChunkRedraws). */
+    private static void armChunkManager(Instrumentation inst, boolean pool, boolean count) {
+        if (!pool && !count) return;
         String className = "zombie.iso.fboRenderChunk.FBORenderChunkManager";
         try {
             net.bytebuddy.description.type.TypeDescription type = typePool.describe(className).resolve();
-            ElementMatcher.Junction<net.bytebuddy.description.method.MethodDescription> method =
+            ElementMatcher.Junction<net.bytebuddy.description.method.MethodDescription> recycle =
                     named("recycle").and(takesArguments(0));
-            if (type.getDeclaredMethods().filter(method).size() != 1
+            if (type.getDeclaredMethods().filter(recycle).size() != 1
                     || type.getDeclaredFields().filter(named("sizeChunkStore")).size() != 1)
                 throw new NoSuchMethodException("FBORenderChunkManager.recycle or sizeChunkStore");
             // Loaded the ordinary way first, for the same reason as SpriteRenderer above.
             Class.forName(className, false, classLoader);
-            new ByteBuddy().with(TypeValidation.DISABLED)
-                    .redefine(type, locator)
-                    .visit(Advice.to(MapPool.Recycle.class).on(method))
-                    .make()
-                    .load(classLoader, ClassReloadingStrategy.of(inst));
-            System.out.println("[map-pool] armed");
+            // One redefinition for both: a second one would start from the original class again.
+            DynamicType.Builder<?> manager = new ByteBuddy().with(TypeValidation.DISABLED).redefine(type, locator);
+            if (pool) manager = manager.visit(Advice.to(MapPool.Recycle.class).on(recycle));
+            if (count) manager = manager
+                    .visit(Advice.to(ChunkRedraws.Begin.class).on(named("beginRenderChunkLevel")))
+                    .visit(Advice.to(ChunkRedraws.End.class).on(named("endRenderChunkLevel")))
+                    .visit(Advice.to(ChunkRedraws.SendStart.class).on(named("renderThreadChunkStart")))
+                    .visit(Advice.to(ChunkRedraws.SendEnd.class).on(named("renderThreadChunkEnd")));
+            manager.make().load(classLoader, ClassReloadingStrategy.of(inst));
+            System.out.println("[map-pool] " + (pool ? "armed" : "off") + (count ? ", drawings counted" : ""));
         } catch (Throwable t) {
             System.out.println("[map-pool] not applied: " + t);
         }

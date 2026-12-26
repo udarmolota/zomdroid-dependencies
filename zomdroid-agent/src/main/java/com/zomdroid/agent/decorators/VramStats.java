@@ -39,9 +39,12 @@ public final class VramStats {
 
     /** Game thread. */
     public static void onFrame(ClassLoader loader) {
+        ChunkRedraws.onFrame();
         long now = System.nanoTime();
+        HeapClasses.onFrame(now);
         if (broken || (next != 0 && now - next < 0)) return;
         next = now + PERIOD_NANOS;
+        ChunkRedraws.report();
         try {
             if (manager == null) resolve(loader);
             long[] used = count(((Map<?, ?>) chunks.get(manager)).values());
