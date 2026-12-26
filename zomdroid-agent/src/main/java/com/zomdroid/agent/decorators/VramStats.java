@@ -51,7 +51,8 @@ public final class VramStats {
             if (used[0] + spare[0] + CharacterTextures.replaced == 0) return; // no world yet
             System.out.println("[vram] map pictures used=" + used[0] + " (" + mb(used[1]) + " MB) spare=" + spare[0]
                     + " (" + mb(spare[1]) + " MB) | character textures replaced=" + CharacterTextures.replaced
-                    + " (" + mb(CharacterTextures.replacedBytes) + " MB) returned=" + CharacterTextures.returned);
+                    + " (" + mb(CharacterTextures.replacedBytes) + " MB) returned=" + CharacterTextures.returned
+                    + " | flies kept=" + ChunkBake.keptFlies);
         } catch (java.util.ConcurrentModificationException e) {
             // The game was changing the lists on another thread; the next round will do.
         } catch (Throwable t) {

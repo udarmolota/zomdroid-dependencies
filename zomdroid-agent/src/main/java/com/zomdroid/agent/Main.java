@@ -1,6 +1,7 @@
 package com.zomdroid.agent;
 
 import com.zomdroid.agent.decorators.CharacterTextures;
+import com.zomdroid.agent.decorators.ChunkBake;
 import com.zomdroid.agent.decorators.GL33Mask;
 import com.zomdroid.agent.decorators.MapFbo;
 import com.zomdroid.agent.decorators.QuickSave;
@@ -12,6 +13,7 @@ import com.zomdroid.agent.decorators.VboChunk;
 import com.zomdroid.agent.decorators.VramStats;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.asm.Advice;
+import net.bytebuddy.asm.MemberSubstitution;
 import net.bytebuddy.dynamic.ClassFileLocator;
 import net.bytebuddy.dynamic.DynamicType;
 import net.bytebuddy.dynamic.loading.ClassReloadingStrategy;
@@ -121,13 +123,23 @@ public class Main {
         boolean textField = TextFieldTap.enabled() && armTextField(inst);
 
         boolean build42 = typePool.describe("zombie.iso.fboRenderChunk.FBORenderChunkManager").isResolved();
-        if (build42) armCharacterTextures(inst);
+        if (build42) {
+            armCharacterTextures(inst);
+            if (ChunkBake.fliesEnabled())
+                armChunkBake(inst, "zombie.FliesSound$ChunkLevelData", "update", "setHasFlies", "setHasFlies",
+                        ChunkBake.Update.class, Object.class, boolean.class);
+            if (ChunkBake.mipsEnabled(renderer))
+                armChunkBake(inst, "zombie.iso.fboRenderChunk.FBORenderChunk", "endRenderThread", "glGenerateMipmap",
+                        "generateMipmap", null, int.class);
+        }
         boolean vramStats = build42 && VramStats.enabled();
 
         // Deliberately outside the renderer check above: quick save has nothing to do with which
         // renderer is in use, and GameWindow.frameStep exists on every build we support, Build 41
         // included. Its own try/catch, so failing here cannot take the shader patch down with it.
         try {
+            // Loaded the ordinary way first, for the same reason as SpriteRenderer below.
+            Class.forName("zombie.GameWindow", false, classLoader);
             DynamicType.Builder<?> gameWindow = new ByteBuddy().with(TypeValidation.DISABLED)
                     .rebase(typePool.describe("zombie.GameWindow").resolve(), locator)
                     .visit(Advice.to(QuickSave.frameStep.class).on(named("frameStep")))
@@ -183,6 +195,27 @@ public class Main {
         } catch (Throwable t) {
             System.out.println("[text-field] not applied: " + t);
             return false;
+        }
+    }
+
+    /** Inside one method of one class, calls ours instead of the game's own call; see ChunkBake. */
+    private static void armChunkBake(Instrumentation inst, String className, String method, String call,
+                                     String ours, Class<?> advice, Class<?>... arguments) {
+        try {
+            net.bytebuddy.description.type.TypeDescription type = typePool.describe(className).resolve();
+            if (type.getDeclaredMethods().filter(named(method)).size() != 1)
+                throw new NoSuchMethodException(className + "." + method);
+            // Loaded the ordinary way first, for the same reason as SpriteRenderer above.
+            Class.forName(className, false, classLoader);
+            DynamicType.Builder<?> builder = new ByteBuddy().with(TypeValidation.DISABLED)
+                    .redefine(type, locator)
+                    .visit(MemberSubstitution.relaxed().method(named(call))
+                            .replaceWith(ChunkBake.class.getMethod(ours, arguments)).on(named(method)));
+            if (advice != null) builder = builder.visit(Advice.to(advice).on(named(method)));
+            builder.make().load(classLoader, ClassReloadingStrategy.of(inst));
+            System.out.println("[chunk-bake] " + ours + " armed");
+        } catch (Throwable t) {
+            System.out.println("[chunk-bake] " + ours + " not applied: " + t);
         }
     }
 
