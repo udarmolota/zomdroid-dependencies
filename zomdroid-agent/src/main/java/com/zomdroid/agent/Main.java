@@ -1,5 +1,6 @@
 package com.zomdroid.agent;
 
+import com.zomdroid.agent.decorators.CharacterTextures;
 import com.zomdroid.agent.decorators.GL33Mask;
 import com.zomdroid.agent.decorators.MapFbo;
 import com.zomdroid.agent.decorators.QuickSave;
@@ -8,6 +9,7 @@ import com.zomdroid.agent.decorators.SpinIdle;
 import com.zomdroid.agent.decorators.SteamServerJoin;
 import com.zomdroid.agent.decorators.TextFieldTap;
 import com.zomdroid.agent.decorators.VboChunk;
+import com.zomdroid.agent.decorators.VramStats;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.dynamic.ClassFileLocator;
@@ -118,6 +120,10 @@ public class Main {
 
         boolean textField = TextFieldTap.enabled() && armTextField(inst);
 
+        boolean build42 = typePool.describe("zombie.iso.fboRenderChunk.FBORenderChunkManager").isResolved();
+        if (build42) armCharacterTextures(inst);
+        boolean vramStats = build42 && VramStats.enabled();
+
         // Deliberately outside the renderer check above: quick save has nothing to do with which
         // renderer is in use, and GameWindow.frameStep exists on every build we support, Build 41
         // included. Its own try/catch, so failing here cannot take the shader patch down with it.
@@ -129,6 +135,7 @@ public class Main {
                     .visit(Advice.to(SpinIdle.mainThreadStep.class).on(named("mainThreadStep")));
             if (steamJoin) gameWindow = gameWindow.visit(Advice.to(SteamServerJoin.Frame.class).on(named("frameStep")));
             if (textField) gameWindow = gameWindow.visit(Advice.to(TextFieldTap.Frame.class).on(named("frameStep")));
+            if (vramStats) gameWindow = gameWindow.visit(Advice.to(VramStats.Frame.class).on(named("frameStep")));
             gameWindow.make()
                     .load(classLoader, ClassReloadingStrategy.of(inst));
             System.out.println("[spin-idle] game thread armed (" + SpinIdle.IDLE_NANOS + " ns)");
@@ -176,6 +183,29 @@ public class Main {
         } catch (Throwable t) {
             System.out.println("[text-field] not applied: " + t);
             return false;
+        }
+    }
+
+    /** Build 42 loses a texture every time a character's look changes; see CharacterTextures. */
+    private static void armCharacterTextures(Instrumentation inst) {
+        try {
+            net.bytebuddy.description.type.TypeDescription type =
+                    typePool.describe("zombie.core.textures.SmartTexture").resolve();
+            ElementMatcher.Junction<net.bytebuddy.description.method.MethodDescription> method =
+                    named("calculate").and(takesArguments(0));
+            if (type.getDeclaredMethods().filter(method).size() != 1
+                    || type.getDeclaredFields().filter(named("result")).size() != 1)
+                throw new NoSuchMethodException("SmartTexture.calculate or result");
+            // Loaded the ordinary way first, for the same reason as SpriteRenderer above.
+            Class.forName("zombie.core.textures.SmartTexture", false, classLoader);
+            new ByteBuddy().with(TypeValidation.DISABLED)
+                    .redefine(type, locator)
+                    .visit(Advice.to(CharacterTextures.Calculate.class).on(method))
+                    .make()
+                    .load(classLoader, ClassReloadingStrategy.of(inst));
+            System.out.println("[char-texture] armed, fix " + CharacterTextures.state());
+        } catch (Throwable t) {
+            System.out.println("[char-texture] not applied: " + t);
         }
     }
 
