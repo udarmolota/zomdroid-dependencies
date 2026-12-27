@@ -3,6 +3,7 @@ package com.zomdroid.agent;
 import com.zomdroid.agent.decorators.CharacterTextures;
 import com.zomdroid.agent.decorators.ChunkBake;
 import com.zomdroid.agent.decorators.ChunkRedraws;
+import com.zomdroid.agent.decorators.ControllerBuild;
 import com.zomdroid.agent.decorators.GL33Mask;
 import com.zomdroid.agent.decorators.MapFbo;
 import com.zomdroid.agent.decorators.MapPool;
@@ -122,6 +123,8 @@ public class Main {
         // Before GameWindow is rebased below: its per-frame hook is added only if all of this holds.
         boolean steamJoin = SteamServerJoin.enabled() && armSteamJoin(inst);
 
+        if (ControllerBuild.enabled()) armControllerBuild(inst);
+
         boolean textField = TextFieldTap.enabled() && armTextField(inst);
 
         boolean build42 = typePool.describe("zombie.iso.fboRenderChunk.FBORenderChunkManager").isResolved();
@@ -179,6 +182,28 @@ public class Main {
             System.out.println("[spin-idle] render thread armed (" + SpinIdle.IDLE_NANOS + " ns)");
         } catch (Exception e) {
             System.out.println("[spin-idle] could not hook SpriteRenderer.acquireStateForRendering: " + e);
+        }
+    }
+
+    /** Build 42.22: the controller's A on "pick a tile" cursors; see ControllerBuild. */
+    private static void armControllerBuild(Instrumentation inst) {
+        try {
+            net.bytebuddy.description.type.TypeDescription type = typePool.describe("zombie.iso.IsoCell").resolve();
+            ElementMatcher.Junction<net.bytebuddy.description.method.MethodDescription> method =
+                    named("doBuildingInternal").and(takesArguments(int.class, boolean.class));
+            if (type.getDeclaredMethods().filter(method).size() != 1
+                    || type.getDeclaredFields().filter(named("drag")).size() != 1)
+                throw new NoSuchMethodException("IsoCell.doBuildingInternal or drag");
+            // Loaded the ordinary way first, for the same reason as SpriteRenderer above.
+            Class.forName("zombie.iso.IsoCell", false, classLoader);
+            new ByteBuddy().with(TypeValidation.DISABLED)
+                    .redefine(type, locator)
+                    .visit(Advice.to(ControllerBuild.DoBuilding.class).on(method))
+                    .make()
+                    .load(classLoader, ClassReloadingStrategy.of(inst));
+            System.out.println("[controller-build] armed");
+        } catch (Throwable t) {
+            System.out.println("[controller-build] not applied: " + t);
         }
     }
 
