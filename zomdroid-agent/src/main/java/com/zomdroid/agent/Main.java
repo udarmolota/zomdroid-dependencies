@@ -44,6 +44,19 @@ public class Main {
     private static ClassLoader classLoader = Main.class.getClassLoader();
     private static TypePool typePool = TypePool.Default.of(classLoader);
     private static ClassFileLocator locator = ClassFileLocator.ForClassLoader.of(classLoader);
+
+    /**
+     * REDEFINITION on purpose, not {@code ClassReloadingStrategy.of(inst)}, which picks
+     * retransformation: that applies our change through a temporary transformer, so for a class that
+     * is already loaded the change is gone as soon as another agent (ZombieBuddy, PZOptimEngine)
+     * retransforms the same class. In 1.6.0 that silently took F10, the idle parking and the
+     * per-frame hooks out of GameWindow. A redefined class becomes the base later retransforms
+     * start from, so our change stays under theirs.
+     */
+    private static ClassReloadingStrategy reloading(Instrumentation inst) {
+        return new ClassReloadingStrategy(inst, ClassReloadingStrategy.Strategy.REDEFINITION);
+    }
+
     public static void premain(String args, Instrumentation inst) {
         System.out.println("Hello from zomdroid agent");
 
@@ -66,7 +79,7 @@ public class Main {
                         .visit(Advice.to(ShaderUnit.preProcessShaderFile.class).on(named("preProcessShaderFile")))
                         .visit(Advice.to(ShaderUnit.processIncludeLine.class).on(named("processIncludeLine")))
                         .make()
-                        .load(classLoader, ClassReloadingStrategy.of(inst));
+                        .load(classLoader, reloading(inst));
             }
         } catch (Exception e) {
             e.printStackTrace();
@@ -82,7 +95,7 @@ public class Main {
                         .visit(Advice.to(VboChunk.create.class).on(named("create")))
                         .visit(Advice.to(VboChunk.setFormat.class).on(named("setFormat")))
                         .make()
-                        .load(classLoader, ClassReloadingStrategy.of(inst));
+                        .load(classLoader, reloading(inst));
                 System.out.println("[vbo-chunk] VBORenderer chunk " + VboChunk.KB + " KB");
             } catch (Throwable t) {
                 System.out.println("[vbo-chunk] not applied: " + t);
@@ -99,7 +112,7 @@ public class Main {
                         .visit(Advice.to(MapFbo.renderInternal.class).on(named("renderInternal").and(takesArguments(0))))
                         .visit(Advice.to(MapFbo.renderPlayers.class).on(named("renderPlayers").and(takesArguments(0))))
                         .make()
-                        .load(classLoader, ClassReloadingStrategy.of(inst));
+                        .load(classLoader, reloading(inst));
                 System.out.println("[map-fbo] armed");
             } catch (Throwable t) {
                 System.out.println("[map-fbo] not applied: " + t);
@@ -113,7 +126,7 @@ public class Main {
                         .rebase(typePool.describe("org.lwjgl.opengl.GL").resolve(), locator)
                         .visit(Advice.to(GL33Mask.createCapabilities.class).on(named("createCapabilities")))
                         .make()
-                        .load(classLoader, ClassReloadingStrategy.of(inst));
+                        .load(classLoader, reloading(inst));
                 System.out.println("[gl33-mask] armed");
             } catch (Exception e) {
                 System.out.println("[gl33-mask] could not hook GL.createCapabilities: " + e);
@@ -155,7 +168,7 @@ public class Main {
             if (textField) gameWindow = gameWindow.visit(Advice.to(TextFieldTap.Frame.class).on(named("frameStep")));
             if (vramStats) gameWindow = gameWindow.visit(Advice.to(VramStats.Frame.class).on(named("frameStep")));
             gameWindow.make()
-                    .load(classLoader, ClassReloadingStrategy.of(inst));
+                    .load(classLoader, reloading(inst));
             System.out.println("[spin-idle] game thread armed (" + SpinIdle.IDLE_NANOS + " ns)");
         } catch (Exception e) {
             System.out.println("[quicksave] could not hook GameWindow.frameStep: " + e);
@@ -178,7 +191,7 @@ public class Main {
             if (MapFbo.ENABLED)
                 spriteRenderer = spriteRenderer.visit(Advice.to(MapFbo.tick.class).on(named("acquireStateForRendering")));
             spriteRenderer.make()
-                    .load(classLoader, ClassReloadingStrategy.of(inst));
+                    .load(classLoader, reloading(inst));
             System.out.println("[spin-idle] render thread armed (" + SpinIdle.IDLE_NANOS + " ns)");
         } catch (Exception e) {
             System.out.println("[spin-idle] could not hook SpriteRenderer.acquireStateForRendering: " + e);
@@ -200,7 +213,7 @@ public class Main {
                     .redefine(type, locator)
                     .visit(Advice.to(ControllerBuild.DoBuilding.class).on(method))
                     .make()
-                    .load(classLoader, ClassReloadingStrategy.of(inst));
+                    .load(classLoader, reloading(inst));
             System.out.println("[controller-build] armed");
         } catch (Throwable t) {
             System.out.println("[controller-build] not applied: " + t);
@@ -217,7 +230,7 @@ public class Main {
                     .visit(Advice.to(TextFieldTap.Tap.class).on(named("onMouseDown").and(takesArguments(double.class, double.class))))
                     .visit(Advice.to(TextFieldTap.Draw.class).on(named("render").and(takesArguments(0))))
                     .make()
-                    .load(classLoader, ClassReloadingStrategy.of(inst));
+                    .load(classLoader, reloading(inst));
             System.out.println("[text-field] armed");
             return true;
         } catch (Throwable t) {
@@ -240,7 +253,7 @@ public class Main {
                     .visit(MemberSubstitution.relaxed().method(named(call))
                             .replaceWith(ChunkBake.class.getMethod(ours, arguments)).on(named(method)));
             if (advice != null) builder = builder.visit(Advice.to(advice).on(named(method)));
-            builder.make().load(classLoader, ClassReloadingStrategy.of(inst));
+            builder.make().load(classLoader, reloading(inst));
             System.out.println("[chunk-bake] " + ours + " armed");
         } catch (Throwable t) {
             System.out.println("[chunk-bake] " + ours + " not applied: " + t);
@@ -268,7 +281,7 @@ public class Main {
                     .visit(Advice.to(ChunkRedraws.End.class).on(named("endRenderChunkLevel")))
                     .visit(Advice.to(ChunkRedraws.SendStart.class).on(named("renderThreadChunkStart")))
                     .visit(Advice.to(ChunkRedraws.SendEnd.class).on(named("renderThreadChunkEnd")));
-            manager.make().load(classLoader, ClassReloadingStrategy.of(inst));
+            manager.make().load(classLoader, reloading(inst));
             System.out.println("[map-pool] " + (pool ? "armed" : "off") + (count ? ", drawings counted" : ""));
         } catch (Throwable t) {
             System.out.println("[map-pool] not applied: " + t);
@@ -291,7 +304,7 @@ public class Main {
                     .redefine(type, locator)
                     .visit(Advice.to(CharacterTextures.Calculate.class).on(method))
                     .make()
-                    .load(classLoader, ClassReloadingStrategy.of(inst));
+                    .load(classLoader, reloading(inst));
             System.out.println("[char-texture] armed, fix " + CharacterTextures.state());
         } catch (Throwable t) {
             System.out.println("[char-texture] not applied: " + t);
@@ -334,7 +347,7 @@ public class Main {
             }
             // Loaded the ordinary way first, for the same reason as SpriteRenderer below.
             for (Object[] hook : hooks) Class.forName((String) hook[0], false, classLoader);
-            for (DynamicType.Unloaded<?> type : ready) type.load(classLoader, ClassReloadingStrategy.of(inst));
+            for (DynamicType.Unloaded<?> type : ready) type.load(classLoader, reloading(inst));
             System.out.println("[steam-join] armed");
             return true;
         } catch (Throwable t) {
